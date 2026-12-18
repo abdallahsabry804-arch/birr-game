@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>بِرّ: الطريق إلى أبي</title>
+<meta name="claude:search" content="A side-scrolling 2D platformer in Arabic about honoring your parents. A boy runs and jumps through an old Cairo neighborhood and across sunset rooftops, stomping enemies that stand for distraction, laziness and anger, collecting golden hearts, to reach his elderly father. Hand-painted characters, keyboard and touch controls.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Cairo:wght@500;700;800&family=Reem+Kufi:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --bg: #0d0a07; --fg: #f3e6cc; --gold: #e9b95a; --btn: rgba(20, 14, 8, .38); --btn-line: rgba(243, 230, 204, .5); }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #0d0a07; --fg: #f3e6cc; } }
+  :root[data-theme="dark"] { --bg: #0d0a07; --fg: #f3e6cc; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #000; }
+  #touch { position: fixed; inset: 0; pointer-events: none; display: none; }
+  .tb { position: absolute; bottom: max(18px, env(safe-area-inset-bottom)); width: 78px; height: 78px; border-radius: 50%;
+    background: var(--btn); border: 2px solid var(--btn-line); color: var(--fg);
+    font: 800 26px Cairo, sans-serif; display: flex; align-items: center; justify-content: center;
+    pointer-events: auto; backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); }
+  .tb.on { background: rgba(233, 185, 90, .45); }
+  #bL { left: 16px; } #bR { left: 108px; } #bJ { right: 16px; width: 92px; height: 92px; }
+  #rotate { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 16px; right: 16px; display: none; text-align: center;
+    font: 700 15px Cairo, sans-serif; color: var(--fg); background: var(--btn); border: 1px solid var(--btn-line); border-radius: 12px; padding: 8px 12px; pointer-events: none; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: block; } }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" aria-label="لعبة بر: الطريق إلى أبي"></canvas></div>
+<div id="rotate">لفّ الموبايل بالعرض عشان تلعب براحتك</div>
+<div id="touch" aria-hidden="true">
+  <div class="tb" id="bL">◀</div><div class="tb" id="bR">▶</div><div class="tb" id="bJ">نط</div>
+</div>
+<script>
+"use strict";
+// ---------- setup ----------
+const VW = 1024, VH = 576, T = 48, ROWS = 12;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let SCALE = 1;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const s = Math.min(innerWidth / VW, innerHeight / VH);
+  cv.style.width = Math.floor(VW * s) + 'px'; cv.style.height = Math.floor(VH * s) + 'px';
+  cv.width = Math.round(VW * s * dpr); cv.height = Math.round(VH * s * dpr);
+  SCALE = cv.width / VW;
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+}
+addEventListener('resize', resize); resize();
+
+const FILES = ['hero_idle','hero_run1','hero_run2','hero_run3','hero_run4','hero_jump','dad_stand','dad_sit','dad_welcome',
+  'phone1','phone2','phone_dead','lazy1','lazy2','lazy_dead','anger1','anger2','anger_dead',
+  't_ground','t_dirt','t_wood','t_bonus','t_used','t_brick','heart','lantern','cactus','checkpoint','bundle','house'];
+const IMG = {};
+function loadAll() {
+  const list = FILES.map(n => [n, 'assets/' + n + '.png']).concat([['bg_street','assets/bg_street.jpg'],['bg_roofs','assets/bg_roofs.jpg'],['ending','assets/ending.jpg']]);
+  return Promise.all(list.map(([n, src]) => new Promise(res => { const i = new Image(); i.onload = i.onerror = () => res(); i.src = src; IMG[n] = i; })));
+}
+
+// ---------- audio (small synthesized effects) ----------
+let AC = null, muted = false;
+function audioInit() { try { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (e) {} }
+function tone(f1, f2, dur, type = 'sine', vol = .12, delay = 0) {
+  if (!AC || muted) return;
+  const t = AC.currentTime + delay, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f1, t); o.frequency.exponentialRampToValueAtTime(Math.max(f2, 1), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .03);
+}
+const SFX = {
+  jump: () => tone(300, 620, .16, 'triangle', .1),
+  heart: () => { tone(988, 988, .06, 'square', .05); tone(1319, 1319, .16, 'square', .05, .06); },
+  stomp: () => tone(240, 60, .16, 'triangle', .22),
+  bump: () => tone(150, 110, .08, 'square', .07),
+  power: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, f, .14, 'triangle', .1, i * .08)),
+  hurt: () => tone(440, 120, .35, 'sawtooth', .07),
+  die: () => [392, 330, 262, 196].forEach((f, i) => tone(f, f * .97, .22, 'triangle', .11, i * .17)),
+  check: () => { tone(660, 660, .1, 'sine', .12); tone(880, 880, .25, 'sine', .12, .1); },
+  life: () => [784, 988, 1175, 1568].forEach((f, i) => tone(f, f, .12, 'square', .05, i * .07)),
+  win: () => [523, 659, 784, 659, 784, 1047].forEach((f, i) => tone(f, f, .24, 'triangle', .1, i * .15)),
+};
+
+// ---------- input ----------
+const keys = {}, pressed = {};
+const touch = { left: false, right: false, jump: false, active: false };
+addEventListener('keydown', e => {
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space'].includes(e.code)) e.preventDefault();
+  if (!keys[e.code]) pressed[e.code] = true;
+  keys[e.code] = true; audioInit();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; if (state === 'play') state = 'paused'; });
+const inLeft = () => keys.ArrowLeft || keys.KeyA || touch.left;
+const inRight = () => keys.ArrowRight || keys.KeyD || touch.right;
+const inJump = () => keys.Space || keys.ArrowUp || keys.KeyW || keys.KeyZ || touch.jump;
+const inRun = () => keys.ShiftLeft || keys.ShiftRight || keys.KeyX;
+const jumpPressed = () => pressed.Space || pressed.ArrowUp || pressed.KeyW || pressed.KeyZ || pressed.TouchJump;
+const okPressed = () => pressed.Enter || pressed.Space || pressed.NumpadEnter || pressed.Tap;
+
+function bindBtn(id, prop) {
+  const el = document.getElementById(id);
+  const on = e => { e.preventDefault(); audioInit(); touch[prop] = true; el.classList.add('on'); if (prop === 'jump') { pressed.TouchJump = true; pressed.Tap = true; } };
+  const off = e => { e.preventDefault(); touch[prop] = false; el.classList.remove('on'); };
+  el.addEventListener('pointerdown', on); el.addEventListener('pointerup', off);
+  el.addEventListener('pointercancel', off); el.addEventListener('pointerleave', off);
+}
+bindBtn('bL', 'left'); bindBtn('bR', 'right'); bindBtn('bJ', 'jump');
+function showTouch() { touch.active = true; document.getElementById('touch').style.display = 'block'; }
+if (matchMedia('(pointer: coarse)').matches) showTouch();
+addEventListener('touchstart', showTouch, { once: true, passive: true });
+cv.addEventListener('pointerdown', () => { audioInit(); pressed.Tap = true; });
+
+// ---------- helpers ----------
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const approach = (v, t, d) => v < t ? Math.min(v + d, t) : Math.max(v - d, t);
+const arNum = n => Number(n).toLocaleString('ar-EG');
+const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+function spr(name, x, yb, s, flip = false, alpha = 1) {
+  const im = IMG[name]; if (!im || !im.naturalWidth) return;
+  const w = im.naturalWidth * s, h = im.naturalHeight * s;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(x, yb); if (flip) ctx.scale(-1, 1);
+  ctx.drawImage(im, -w / 2, -h, w, h); ctx.restore();
+}
+function text(str, x, y, size, opts = {}) {
+  ctx.save();
+  ctx.direction = 'rtl'; ctx.textAlign = opts.align || 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `${opts.weight || 700} ${size}px "${opts.font || 'Cairo'}", sans-serif`;
+  ctx.globalAlpha = opts.alpha ?? 1;
+  if (opts.stroke !== false) { ctx.lineJoin = 'round'; ctx.lineWidth = opts.lw || Math.max(3, size / 7); ctx.strokeStyle = opts.strokeColor || 'rgba(15,10,5,.85)'; ctx.strokeText(str, x, y); }
+  ctx.fillStyle = opts.color || '#f3e6cc'; ctx.fillText(str, x, y);
+  ctx.restore();
+}
+function drawBG(img, cam, f) {
+  if (!img || !img.naturalWidth) return;
+  const s = cam * f, n0 = Math.floor(s / VW);
+  for (let n = n0; n <= n0 + 1; n++) {
+    const x = Math.round((n * VW - s) * SCALE) / SCALE;
+    if (((n % 2) + 2) % 2 === 0) ctx.drawImage(img, x, 0, VW + 1, VH);
+    else { ctx.save(); ctx.translate(x + VW + 1, 0); ctx.scale(-1, 1); ctx.drawImage(img, 0, 0, VW + 1, VH); ctx.restore(); }
+  }
+}
+function shade(a) { ctx.fillStyle = `rgba(8,5,2,${a})`; ctx.fillRect(0, 0, VW, VH); }
+function bottomFade(from, a) { const g = ctx.createLinearGradient(0, from, 0, VH); g.addColorStop(0, 'rgba(8,5,2,0)'); g.addColorStop(1, `rgba(8,5,2,${a})`); ctx.fillStyle = g; ctx.fillRect(0, from, VW, VH - from); }
+
+// ---------- levels ----------
+const LEVELS = [
+  { name: 'الحارة', chapter: 'الفصل الأول', bg: 'bg_street', theme: 'street', w: 206, time: 300,
+    story: ['أبوك كبر، وصحته على قده.', 'مستنيك ترجع له بالعيش والدوا قبل المغرب.', 'في الطريق هيقابلك الإلهاء والكسل والغضب… ما تسيبش حاجة تعطّلك.'],
+    build(L) {
+      const g = (a, b) => L.fill(a, b, 10, 11, '#');
+      g(0, 22); g(25, 50); g(54, 80); g(83, 110); g(115, 140); g(143, 168); g(171, 205);
+      L.start(3);
+      L.hearts(6, 7, 3);
+      L.at(10, 6, '?'); L.at(11, 6, '='); L.at(12, 6, 'L'); L.at(13, 6, '='); L.at(14, 6, '?');
+      L.hearts(18, 7, 3); L.hearts(23, 6, 2);
+      L.e('P', 29); L.e('C', 33); L.fill(36, 39, 7, 7, '='); L.hearts(36, 6, 4);
+      L.e('P', 42); L.e('P', 45);
+      L.at(47, 9, 'B'); L.fill(48, 48, 8, 9, 'B'); L.fill(49, 50, 7, 9, 'B'); L.hearts(51, 6, 3);
+      L.e('Z', 60, 7); L.at(64, 6, '?'); L.at(65, 6, '?'); L.at(66, 6, '?');
+      L.e('A', 70); L.e('C', 75); L.e('K', 78); L.hearts(81, 7, 2);
+      L.fill(86, 88, 7, 7, '='); L.fill(91, 93, 5, 5, '='); L.hearts(91, 4, 3);
+      L.e('P', 95); L.at(97, 6, 'L'); L.e('P', 100); L.e('A', 105);
+      L.fill(112, 113, 8, 8, '='); L.hearts(112, 7, 2);
+      L.fill(120, 120, 8, 9, 'B'); L.e('C', 124); L.fill(128, 128, 7, 9, 'B');
+      L.e('Z', 132, 6); L.hearts(133, 7, 4); L.e('P', 137);
+      L.at(148, 6, '?'); L.at(149, 6, '='); L.at(150, 6, '?');
+      L.e('A', 155); L.e('P', 160); L.e('P', 163);
+      L.at(165, 9, 'B'); L.fill(166, 166, 8, 9, 'B'); L.fill(167, 168, 7, 9, 'B'); L.hearts(169, 5, 2);
+      L.hearts(176, 7, 6); L.e('Q', 190);
+    } },
+  { name: 'فوق السطوح', chapter: 'الفصل التاني', bg: 'bg_roofs', theme: 'roofs', w: 213, time: 300,
+    story: ['العيش والدوا معاك.', 'الشمس بتغيب… وأقصر طريق للبيت فوق السطوح.', 'أبوك قاعد على الباب مستنيك.'],
+    build(L) {
+      const r = (a, b, top) => L.fill(a, b, top, 11, '#');
+      r(0, 18, 10); r(21, 34, 9); r(37, 52, 8); r(59, 75, 10); r(78, 92, 9); r(102, 120, 10); r(123, 140, 8); r(143, 160, 9); r(167, 212, 10);
+      L.start(3);
+      L.hearts(5, 7, 3); L.at(10, 6, '?'); L.at(11, 6, 'L'); L.at(12, 6, '?');
+      L.hearts(19, 7, 2); L.e('P', 28); L.e('C', 32); L.hearts(35, 6, 2);
+      L.hearts(40, 6, 3); L.e('Z', 44, 5); L.e('P', 49);
+      L.fill(54, 56, 7, 7, '='); L.hearts(54, 6, 3);
+      L.e('A', 64); L.at(66, 6, 'L'); L.hearts(67, 7, 3); L.e('A', 71);
+      L.e('K', 80); L.e('P', 85); L.e('P', 89);
+      L.fill(94, 96, 7, 7, '='); L.hearts(94, 6, 3); L.fill(98, 100, 6, 6, '='); L.hearts(98, 5, 3);
+      L.hearts(104, 7, 4); L.e('Z', 108, 6); L.e('C', 111); L.e('Z', 115, 5);
+      L.e('A', 128); L.e('C', 133); L.e('P', 137);
+      L.at(148, 5, '?'); L.at(149, 5, '?'); L.at(150, 5, '?'); L.e('P', 152); L.e('P', 156);
+      L.fill(162, 164, 8, 8, '='); L.hearts(162, 7, 3);
+      L.e('A', 172); L.e('P', 176); L.e('Z', 180, 7); L.hearts(184, 7, 4);
+      L.e('H', 203);
+    } },
+];
+const SOLID = new Set(['#', 'B', '=', '?', 'L', 'U']);
+
+function buildLevel(i) {
+  const def = LEVELS[i];
+  const L = { def, w: def.w, g: [], ents: [], startX: 3 };
+  for (let y = 0; y < ROWS; y++) L.g.push(new Array(def.w).fill(' '));
+  def.build({
+    fill(x0, x1, y0, y1, c) { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (x >= 0 && x < L.w) L.g[y][x] = c; },
+    at(x, y, c) { L.g[y][x] = c; },
+    hearts(x, y, n) { for (let i = 0; i < n; i++) L.ents.push({ t: 'o', x: x + i, y }); },
+    e(t, x, y) { L.ents.push({ t, x, y }); },
+    start(x) { L.startX = x; },
+  });
+  // entities without a row stand on the first solid tile of their column
+  for (const e of L.ents) if (e.y === undefined) { let y = 0; while (y < ROWS && !SOLID.has(L.g[y][e.x])) y++; e.y = y - 1; }
+  return L;
+}
+
+// ---------- game state ----------
+let state = 'loading', stateT = 0, levelIdx = 0, L = null;
+let P, enemies = [], items = [], fx = [], popups = [], bumps = {};
+let camX = 0, lives = 3, hearts = 0, heartsAtLevelStart = 0, timeLeft = 300, checkpoint = null, hasBundle = false;
+let totalTime = 0, hintT = 0, dad = null;
+
+function newPlayer(x, y) {
+  return { x, y, w: 30, h: 80, vx: 0, vy: 0, face: 1, onGround: false, coyote: 0, buf: 0, cut: false,
+           power: false, inv: 0, anim: 0, holdT: 0, prevY: y, dead: false, auto: false };
+}
+function spawnEnemies() {
+  enemies = L.ents.filter(e => 'PZA'.includes(e.t)).map(e => {
+    const x = e.x * T + T / 2, y = (e.y + 1) * T;
+    if (e.t === 'P') return { t: 'P', x, y, w: 36, h: 52, vx: 0, vy: 0, dir: -1, alive: true, deadT: 0, anim: 0 };
+    if (e.t === 'Z') return { t: 'Z', x, y, x0: x, y0: y, w: 50, h: 40, alive: true, deadT: 0, anim: Math.random() * 6, dir: -1 };
+    return { t: 'A', x, y, w: 38, h: 46, vx: 0, vy: 0, dir: -1, alive: true, deadT: 0, hop: 1 + Math.random(), onGround: false, anim: 0 };
+  });
+}
+function startLevel(i, fresh) {
+  levelIdx = i; L = buildLevel(i);
+  items = []; dad = null;
+  for (const e of L.ents) {
+    const cx = e.x * T + T / 2, by = (e.y + 1) * T;
+    if (e.t === 'o') items.push({ t: 'heart', x: cx, y: e.y * T + T / 2, bob: Math.random() * 6 });
+    if (e.t === 'C') items.push({ t: 'cactus', x: cx, y: by });
+    if (e.t === 'K') items.push({ t: 'check', x: cx, y: by, on: false });
+    if (e.t === 'Q') items.push({ t: 'bundle', x: cx, y: by, bob: 0 });
+    if (e.t === 'H') { items.push({ t: 'house', x: e.x * T, y: by }); dad = { x: (e.x - 2) * T + T / 2, y: by, pose: 'dad_sit' }; }
+  }
+  checkpoint = null; bumps = {}; fx = []; popups = [];
+  if (fresh) heartsAtLevelStart = hearts;
+  respawn();
+}
+function respawn() {
+  const sx = checkpoint ? checkpoint.x : L.startX * T + T / 2;
+  P = newPlayer(sx, checkpoint ? checkpoint.y : 10 * T);
+  spawnEnemies(); timeLeft = L.def.time; camX = clamp(P.x - VW * .42, 0, L.w * T - VW);
+}
+
+// ---------- collision ----------
+function tileAt(tx, ty) { if (ty < 0 || ty >= ROWS) return ' '; if (tx < 0 || tx >= L.w) return '#'; return L.g[ty][tx]; }
+const solidAt = (tx, ty) => (tx < 0 || tx >= L.w) ? true : SOLID.has(tileAt(tx, ty));
+function moveX(o, dx) {
+  o.x += dx; if (!dx) return false;
+  const top = o.y - o.h + 1, bot = o.y - 1, ty0 = Math.floor(top / T), ty1 = Math.floor(bot / T);
+  if (dx > 0) { const tx = Math.floor((o.x + o.w / 2) / T); for (let ty = ty0; ty <= ty1; ty++) if (solidAt(tx, ty)) { o.x = tx * T - o.w / 2 - .01; return true; } }
+  else { const tx = Math.floor((o.x - o.w / 2) / T); for (let ty = ty0; ty <= ty1; ty++) if (solidAt(tx, ty)) { o.x = (tx + 1) * T + o.w / 2 + .01; return true; } }
+  return false;
+}
+function moveY(o, dy) {
+  o.y += dy; if (!dy) return null;
+  const tx0 = Math.floor((o.x - o.w / 2 + 1) / T), tx1 = Math.floor((o.x + o.w / 2 - 1) / T);
+  if (dy > 0) { const ty = Math.floor(o.y / T); for (let tx = tx0; tx <= tx1; tx++) if (solidAt(tx, ty)) { o.y = ty * T; return { down: true }; } }
+  else {
+    const ty = Math.floor((o.y - o.h) / T); let best = null;
+    for (let tx = tx0; tx <= tx1; tx++) if (solidAt(tx, ty)) { const d = Math.abs((tx + .5) * T - o.x); if (!best || d < best.d) best = { tx, ty, d }; }
+    if (best) { o.y = (ty + 1) * T + o.h; return { up: true, tx: best.tx, ty: best.ty }; }
+  }
+  return null;
+}
+const pbox = () => ({ x: P.x - P.w / 2, y: P.y - P.h, w: P.w, h: P.h });
+const ebox = e => ({ x: e.x - e.w / 2, y: e.y - e.h, w: e.w, h: e.h });
+
+// ---------- events ----------
+function popup(str, x, y, color = '#f6d27a', size = 20) { popups.push({ str, x, y, t: 0, color, size }); }
+function sparkle(x, y, n = 6) { for (let i = 0; i < n; i++) { const a = Math.random() * Math.PI * 2, s = 80 + Math.random() * 120; fx.push({ t: 'spark', x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 80, life: .6, max: .6 }); } }
+function addHeart(x, y) {
+  hearts++; SFX.heart(); sparkle(x, y, 5);
+  if (hearts % 25 === 0) { lives++; SFX.life(); popup('+١ حياة', P.x, P.y - 100, '#ffe7a8', 24); }
+}
+function hitBlock(tx, ty) {
+  const c = L.g[ty][tx]; bumps[tx + ',' + ty] = .18;
+  // enemies standing on a bumped block are knocked out
+  for (const e of enemies) if (e.alive && e.t !== 'Z' && Math.abs(e.x - (tx + .5) * T) < T * .8 && Math.abs(e.y - ty * T) < 4) killEnemy(e, false);
+  if (c === '?') { L.g[ty][tx] = 'U'; addHeart((tx + .5) * T, ty * T); fx.push({ t: 'flyheart', x: (tx + .5) * T, y: ty * T, vy: -420, life: .55, max: .55 }); }
+  else if (c === 'L') { L.g[ty][tx] = 'U'; SFX.power(); items.push({ t: 'lantern', x: (tx + .5) * T, y: (ty + 1) * T, rise: 0, y0: (ty + 1) * T }); }
+  else SFX.bump();
+}
+const STOMP_TEXT = { P: 'غلبت الإلهاء', Z: 'قمت من الكسل', A: 'كظمت غيظك' };
+function killEnemy(e, stomp = true) {
+  e.alive = false; e.deadT = e.t === 'A' ? 1.6 : .9; SFX.stomp();
+  popup(STOMP_TEXT[e.t], e.x, e.y - e.h - 18, '#ffe2a0', 19);
+}
+function hurt() {
+  if (P.inv > 0 || P.dead) return;
+  if (P.power) { P.power = false; P.inv = 1.6; SFX.hurt(); popup('النور حماك', P.x, P.y - 96, '#ffd27a'); return; }
+  die();
+}
+function die() {
+  if (P.dead) return;
+  P.dead = true; P.vy = -640; P.vx = 0; state = 'dying'; stateT = 0; SFX.die();
+}
+function winLevel() { state = 'clear'; stateT = 0; SFX.win(); hasBundle = true; popup('معاك العيش والدوا!', P.x, P.y - 110, '#ffe7a8', 26); }
+
+// ---------- update ----------
+function stepPlayer(dt) {
+  const ctl = state === 'play';
+  const dir = P.auto ? 1 : ctl ? (inRight() ? 1 : 0) - (inLeft() ? 1 : 0) : 0;
+  P.holdT = dir ? P.holdT + dt : 0;
+  const running = !P.auto && (inRun() || (touch.active && P.holdT > .45));
+  const maxV = P.auto ? 150 : running ? 370 : 230;
+  const acc = P.onGround ? 1900 : 1250;
+  if (dir) { P.vx = approach(P.vx, dir * maxV, (Math.sign(P.vx) === -dir ? acc * 2 : acc) * dt); P.face = dir; }
+  else P.vx = approach(P.vx, 0, (P.onGround ? 2100 : 450) * dt);
+
+  P.coyote = P.onGround ? .1 : P.coyote - dt;
+  P.buf -= dt;
+  if (P.buf > 0 && P.coyote > 0 && ctl) {
+    P.vy = Math.abs(P.vx) > 300 ? -900 : -860; P.buf = 0; P.coyote = 0; P.onGround = false; P.cut = false; SFX.jump();
+  }
+  if (!inJump() && P.vy < -260 && !P.cut) { P.vy *= .45; P.cut = true; }
+  P.vy = Math.min(P.vy + (P.vy < 0 && inJump() ? 2000 : 2600) * dt, 950);
+
+  if (moveX(P, P.vx * dt)) P.vx = 0;
+  P.prevY = P.y; P.onGround = false;
+  const r = moveY(P, P.vy * dt);
+  if (r && r.down) { P.vy = 0; P.onGround = true; }
+  if (r && r.up) { P.vy = 80; hitBlock(r.tx, r.ty); }
+  if (P.y > VH + 140) die();
+  if (P.inv > 0) P.inv -= dt;
+  P.anim += Math.abs(P.vx) * dt;
+}
+function stepEnemies(dt) {
+  const left = camX - 120, right = camX + VW + 60;
+  for (const e of enemies) {
+    if (!e.alive) { e.deadT -= dt; continue; }
+    if (e.x < left || e.x > right) continue;
+    e.anim += dt;
+    if (e.t === 'P') {
+      e.vx = e.dir * 58;
+      if (moveX(e, e.vx * dt)) e.dir *= -1;
+      e.vy = Math.min(e.vy + 2400 * dt, 900);
+      const r = moveY(e, e.vy * dt);
+      if (r && r.down) {
+        e.vy = 0;
+        const ax = e.x + e.dir * (e.w / 2 + 3);
+        if (!solidAt(Math.floor(ax / T), Math.floor((e.y + 4) / T))) e.dir *= -1;
+      }
+      if (e.y > VH + 100) { e.alive = false; e.deadT = 0; }
+    } else if (e.t === 'Z') {
+      const nx = e.x0 + Math.sin(e.anim * .55) * T * 2.4;
+      e.dir = nx > e.x ? 1 : -1; e.x = nx; e.y = e.y0 + Math.sin(e.anim * 2) * 10;
+    } else if (e.t === 'A') {
+      e.vy = Math.min(e.vy + 2200 * dt, 900);
+      if (e.onGround) {
+        e.vx = 0; e.hop -= dt;
+        if (e.hop <= 0) {
+          const dx = P.x - e.x; e.hop = 1.2 + Math.random() * .6; e.vy = -560;
+          e.vx = Math.abs(dx) < T * 8 ? Math.sign(dx) * 115 : (Math.random() < .5 ? -1 : 1) * 50;
+          e.dir = Math.sign(e.vx) || e.dir; e.onGround = false;
+        }
+      }
+      if (moveX(e, e.vx * dt)) e.vx = 0;
+      const r = moveY(e, e.vy * dt);
+      e.onGround = !!(r && r.down); if (e.onGround) e.vy = 0;
+      if (r && r.up) e.vy = 0;
+      if (e.y > VH + 100) { e.alive = false; e.deadT = 0; }
+    }
+  }
+  enemies = enemies.filter(e => e.alive || e.deadT > 0);
+}
+function interact() {
+  if (P.dead) return;
+  const pb = pbox();
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    if (!overlap(pb, ebox(e))) continue;
+    const top = e.y - e.h;
+    if (P.vy > 40 && (P.prevY <= top + 12 || P.y - top < e.h * .55)) {
+      killEnemy(e); P.y = top; P.vy = inJump() ? -680 : -430; P.cut = false;
+    } else hurt();
+  }
+  for (const it of items) {
+    if (it.gone) continue;
+    if (it.t === 'heart') { if (overlap(pb, { x: it.x - 14, y: it.y - 14, w: 28, h: 28 })) { it.gone = true; addHeart(it.x, it.y); } }
+    else if (it.t === 'cactus') { if (overlap(pb, { x: it.x - 15, y: it.y - 50, w: 30, h: 50 })) hurt(); }
+    else if (it.t === 'check') { if (!it.on && P.x > it.x) { it.on = true; checkpoint = { x: it.x, y: it.y }; SFX.check(); popup('نقطة حفظ', it.x, it.y - 120, '#bfe6ff'); } }
+    else if (it.t === 'lantern') { if (it.rise >= 1 && overlap(pb, { x: it.x - 14, y: it.y - 44, w: 28, h: 44 })) { it.gone = true; if (P.power) { for (let i = 0; i < 5; i++) addHeart(it.x, it.y - 20); } else { P.power = true; SFX.power(); } popup('نور البِرّ: يحميك من خبطة', it.x, it.y - 70, '#ffd98a'); } }
+    else if (it.t === 'bundle') { if (state === 'play' && overlap(pb, { x: it.x - 22, y: it.y - 50, w: 44, h: 50 })) { it.gone = true; winLevel(); } }
+  }
+  if (dad && state === 'play' && P.x > dad.x - T * 5 && P.onGround) { state = 'reunion'; stateT = 0; P.auto = true; }
+}
+function stepWorld(dt) {
+  for (const k in bumps) { bumps[k] -= dt; if (bumps[k] <= 0) delete bumps[k]; }
+  for (const it of items) {
+    if (it.t === 'lantern' && it.rise < 1) { it.rise = Math.min(1, it.rise + dt * 2.5); it.y = it.y0 - it.rise * T; }
+    if (it.bob !== undefined) it.bob += dt;
+  }
+  for (const f of fx) { f.life -= dt; f.x += (f.vx || 0) * dt; f.y += (f.vy || 0) * dt; if (f.t === 'spark') f.vy += 500 * dt; if (f.t === 'flyheart') f.vy += 900 * dt; }
+  fx = fx.filter(f => f.life > 0);
+  for (const p of popups) p.t += dt;
+  popups = popups.filter(p => p.t < 1.4);
+}
+const H = 1 / 120; let accum = 0;
+function update(dt) {
+  stateT += dt;
+  if (state === 'loading') return;
+  if (state === 'title') { if (okPressed()) { audioInit(); lives = 3; hearts = 0; totalTime = 0; hasBundle = false; startLevel(0, true); state = 'intro'; stateT = 0; } return; }
+  if (state === 'intro') { if ((stateT > .6 && (okPressed() || jumpPressed())) || stateT > 6) { state = 'play'; stateT = 0; hintT = levelIdx === 0 ? 7 : 0; } return; }
+  if (state === 'paused') { if (pressed.KeyP || pressed.Escape || okPressed()) state = 'play'; return; }
+  if (state === 'gameover') { if (stateT > .8 && okPressed()) { lives = 3; hearts = heartsAtLevelStart; startLevel(levelIdx, false); state = 'intro'; stateT = 0; } return; }
+  if (state === 'ending') { if (stateT > 2 && okPressed()) { state = 'title'; stateT = 0; } return; }
+  if (state === 'play' && (pressed.KeyP || pressed.Escape)) { state = 'paused'; return; }
+
+  if (jumpPressed()) P.buf = .13;
+  accum += dt; let n = 0;
+  while (accum >= H && n < 12) {
+    if (state === 'play' || state === 'reunion' || state === 'clear') {
+      if (state === 'play') totalTime += H;
+      if (state === 'clear') { P.vx = approach(P.vx, 0, 2000 * H); }
+      stepPlayer(H); stepEnemies(H); interact();
+    } else if (state === 'dying') {
+      P.vy = Math.min(P.vy + 1800 * H, 900); P.y += P.vy * H;
+    }
+    stepWorld(H); accum -= H; n++;
+  }
+  if (n === 12) accum = 0;
+
+  if (state === 'play') {
+    timeLeft -= dt; if (hintT > 0) hintT -= dt;
+    if (timeLeft <= 0) { timeLeft = 0; popup('المغرب أذّن…', P.x, P.y - 100); die(); }
+  }
+  if (state === 'dying' && stateT > 2.2) {
+    lives--;
+    if (lives <= 0) { state = 'gameover'; stateT = 0; }
+    else { respawn(); state = 'play'; stateT = 0; }
+  }
+  if (state === 'clear' && stateT > 3) { startLevel(levelIdx + 1, true); state = 'intro'; stateT = 0; }
+  if (state === 'reunion') {
+    if (P.x >= dad.x - 56) { P.auto = false; P.vx = 0; P.x = Math.min(P.x, dad.x - 56); P.face = 1; if (!dad.met) { dad.met = true; dad.metT = stateT; dad.pose = 'dad_welcome'; SFX.win(); } }
+    if (dad.met && stateT - dad.metT > 3.2) { state = 'ending'; stateT = 0; }
+  }
+  const target = clamp(P.x - VW * .42, 0, L.w * T - VW);
+  camX += (target - camX) * Math.min(1, dt * 9);
+}
+
+// ---------- draw ----------
+const RUN = ['hero_run1', 'hero_run2', 'hero_run3', 'hero_run4'];
+function tileName(c, x, y) {
+  if (c === '#') { if (L.def.theme === 'roofs') return 't_brick'; return (y > 0 && L.g[y - 1][x] === '#') ? 't_dirt' : 't_ground'; }
+  return { B: 't_brick', '=': 't_wood', '?': 't_bonus', L: 't_bonus', U: 't_used' }[c];
+}
+function drawLevel() {
+  drawBG(IMG[L.def.bg], camX, .3);
+  shade(L.def.theme === 'roofs' ? .12 : .08);
+  const cam = Math.round(camX * SCALE) / SCALE;
+  ctx.save(); ctx.translate(-cam, 0);
+  const x0 = Math.max(0, Math.floor(cam / T) - 1), x1 = Math.min(L.w - 1, Math.ceil((cam + VW) / T) + 1);
+  // decor behind the action
+  for (const it of items) {
+    if (it.gone || it.x < cam - 400 || it.x > cam + VW + 400) continue;
+    if (it.t === 'house') spr('house', it.x + 126, it.y + 4, .78);
+    if (it.t === 'check') { if (it.on) { ctx.save(); ctx.shadowColor = 'rgba(255,200,110,.95)'; ctx.shadowBlur = 24; } spr('checkpoint', it.x, it.y + 2, .5); if (it.on) ctx.restore(); }
+  }
+  if (dad) spr(dad.pose, dad.x, dad.y + 2, .58, false);
+  // tiles
+  for (let y = 0; y < ROWS; y++) for (let x = x0; x <= x1; x++) {
+    const c = L.g[y][x]; if (c === ' ') continue;
+    const b = bumps[x + ',' + y]; const off = b ? -Math.sin((1 - b / .18) * Math.PI) * 10 : 0;
+    const im = IMG[tileName(c, x, y)]; if (im && im.naturalWidth) ctx.drawImage(im, x * T, y * T + off, T + .5, T + .5);
+  }
+  // items
+  for (const it of items) {
+    if (it.gone || it.x < cam - 80 || it.x > cam + VW + 80) continue;
+    if (it.t === 'heart') { const b = Math.sin(it.bob * 3) * 3; spr('heart', it.x, it.y + 13 + b, .15); }
+    if (it.t === 'cactus') spr('cactus', it.x, it.y + 2, .32);
+    if (it.t === 'lantern') { ctx.save(); ctx.shadowColor = 'rgba(255,190,90,.9)'; ctx.shadowBlur = 18; spr('lantern', it.x, it.y, .22); ctx.restore(); }
+    if (it.t === 'bundle') { const b = Math.sin(it.bob * 2.4) * 4; ctx.save(); ctx.shadowColor = 'rgba(255,215,140,.9)'; ctx.shadowBlur = 22; spr('bundle', it.x, it.y - 6 + b, .3); ctx.restore(); }
+  }
+  // enemies
+  for (const e of enemies) {
+    if (e.x < cam - 100 || e.x > cam + VW + 100) continue;
+    const flip = e.dir > 0;
+    if (e.t === 'P') { if (e.alive) spr(Math.floor(e.anim * 6) % 2 ? 'phone2' : 'phone1', e.x, e.y + 2, .3, flip); else spr('phone_dead', e.x, e.y + 2, .3, flip, clamp(e.deadT / .4, 0, 1)); }
+    if (e.t === 'Z') { const fr = Math.floor(e.anim * .9) % 3 === 2 ? 'lazy2' : 'lazy1'; if (e.alive) spr(fr, e.x, e.y + 8, .33, flip); else spr('lazy_dead', e.x, e.y + 8 - (.9 - e.deadT) * 30, .33, flip, clamp(e.deadT / .9, 0, 1)); }
+    if (e.t === 'A') { if (e.alive) spr(e.onGround ? 'anger1' : 'anger2', e.x, e.y + 2, .28, flip); else spr('anger_dead', e.x, e.y + 2, .28, flip, clamp(e.deadT / .5, 0, 1)); }
+  }
+  // player
+  drawPlayer();
+  // effects
+  for (const f of fx) {
+    const a = clamp(f.life / f.max, 0, 1);
+    if (f.t === 'spark') spr('heart', f.x, f.y, .06 * (0.5 + a * .5), false, a);
+    if (f.t === 'flyheart') spr('heart', f.x, f.y, .16, false, a);
+  }
+  for (const p of popups) text(p.str, p.x, p.y - p.t * 46, p.size, { color: p.color, alpha: clamp(1.4 - p.t, 0, 1), weight: 800 });
+  if (state === 'reunion' && dad.met) {
+    const a = clamp((stateT - dad.metT) * 2, 0, 1);
+    text('يا حبيبي… جيت في وقتك', dad.x, dad.y - 150, 22, { alpha: a, color: '#ffe9bd', weight: 800 });
+  }
+  ctx.restore();
+}
+function drawPlayer() {
+  if (P.inv > 0 && Math.floor(P.inv * 14) % 2 && !P.dead) return;
+  let fr = 'hero_idle';
+  if (P.dead || !P.onGround) fr = 'hero_jump';
+  else if (Math.abs(P.vx) > 15) fr = RUN[Math.floor(P.anim / 30) % 4];
+  ctx.save();
+  if (P.power) { ctx.shadowColor = 'rgba(255,200,95,.95)'; ctx.shadowBlur = 20; }
+  if (P.dead) { ctx.translate(P.x, P.y - 40); ctx.rotate(Math.PI); spr(fr, 0, -40, .58, P.face < 0); }
+  else spr(fr, P.x, P.y + 3, .58, P.face < 0);
+  ctx.restore();
+}
+function hudIcon(name, x, y, s) { spr(name, x, y, s); }
+function drawHUD() {
+  const g = ctx.createLinearGradient(0, 0, 0, 70); g.addColorStop(0, 'rgba(8,5,2,.6)'); g.addColorStop(1, 'rgba(8,5,2,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, 70);
+  // right side (RTL start): hearts and lives
+  hudIcon('heart', VW - 34, 44, .13);
+  text('× ' + arNum(hearts), VW - 60, 30, 22, { align: 'right', weight: 800 });
+  hudIcon('hero_idle', VW - 168, 50, .23);
+  text('× ' + arNum(lives), VW - 184, 30, 22, { align: 'right', weight: 800 });
+  if (P.power) hudIcon('lantern', VW - 262, 50, .17);
+  if (hasBundle && levelIdx === 1) hudIcon('bundle', VW - 300, 50, .17);
+  // center: chapter
+  text(L.def.chapter + ': ' + L.def.name, VW / 2, 30, 20, { font: 'Reem Kufi', weight: 700, color: '#f0d9a6' });
+  // left side: time before sunset
+  const tl = Math.ceil(timeLeft);
+  text('المغرب بعد ' + arNum(tl), 24, 30, 21, { align: 'left', weight: 800, color: tl <= 40 ? '#ff9c7a' : '#f3e6cc' });
+  if (muted) text('الصوت مقفول (M)', 24, 58, 14, { align: 'left', weight: 600, alpha: .8 });
+  if (hintT > 0 && state === 'play') {
+    const a = clamp(hintT, 0, 1);
+    const lines = touch.active ? '◀ ▶ للحركة · «نط» للقفز · اضغط مطوّل عشان تجري' : 'الأسهم للحركة · مسافة للقفز · Shift للجري · P إيقاف';
+    text(lines, VW / 2, 118, 20, { alpha: a, weight: 700 });
+    text('انط على الإلهاء والكسل والغضب عشان تغلبهم… وخلي بالك من الصبّار', VW / 2, 150, 17, { alpha: a * .9, weight: 600, color: '#f0d9a6' });
+  }
+}
+function drawTitle() {
+  drawBG(IMG.bg_street, stateT * 14, 1);
+  shade(.25);
+  const g = ctx.createLinearGradient(0, 0, 0, 300); g.addColorStop(0, 'rgba(8,5,2,.75)'); g.addColorStop(1, 'rgba(8,5,2,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, VW, 300);
+  bottomFade(380, .6);
+  for (let x = 0; x < VW; x += T) ctx.drawImage(IMG.t_ground, x, VH - T, T + .5, T);
+  spr('house', 830, VH - T + 4, .88);
+  spr('dad_stand', 690, VH - T + 2, .78, false);
+  const run = RUN[Math.floor(stateT * 9) % 4];
+  spr(run, 230 + Math.sin(stateT * .5) * 6, VH - T + 3, .9);
+  text('بِرّ', VW / 2, 120, 118, { font: 'Reem Kufi', weight: 700, color: '#f1c66e', lw: 10 });
+  text('الطريق إلى أبي', VW / 2, 212, 34, { font: 'Reem Kufi', weight: 600, color: '#f3e6cc' });
+  const a = .55 + Math.sin(stateT * 3) * .45;
+  text(touch.active ? 'المس الشاشة للبدء' : 'اضغط Enter أو مسافة للبدء', VW / 2, 300, 24, { alpha: a, weight: 800 });
+  text('← → للحركة  ·  مسافة للقفز  ·  Shift للجري  ·  M للصوت', VW / 2, 345, 16, { weight: 600, alpha: .85, color: '#e8d6b0' });
+}
+function drawIntro() {
+  drawBG(IMG[L.def.bg], camX, .3);
+  shade(.62);
+  const a = clamp(stateT * 2, 0, 1);
+  text(L.def.chapter, VW / 2, 150, 26, { font: 'Reem Kufi', color: '#e9b95a', alpha: a });
+  text(L.def.name, VW / 2, 205, 64, { font: 'Reem Kufi', color: '#f6e3bb', alpha: a, lw: 8 });
+  L.def.story.forEach((s, i) => text(s, VW / 2, 290 + i * 42, 23, { alpha: clamp(stateT * 2 - .6 - i * .5, 0, 1), weight: 700 }));
+  if (stateT > .8) text(touch.active ? 'المس للمتابعة' : 'اضغط مسافة للمتابعة', VW / 2, 470, 18, { alpha: .5 + Math.sin(stateT * 3) * .35, weight: 700, color: '#e8d6b0' });
+  spr('heart', VW / 2 - 110, 488, .1); text('× ' + arNum(hearts), VW / 2 - 140, 474, 18, { align: 'right', alpha: .8 });
+  spr('hero_idle', VW / 2 + 140, 492, .2); text('× ' + arNum(lives), VW / 2 + 124, 474, 18, { align: 'right', alpha: .8 });
+}
+function drawEnding() {
+  const im = IMG.ending; if (im.naturalWidth) ctx.drawImage(im, 0, 0, VW, VH);
+  const a = clamp(stateT / 1.2, 0, 1);
+  ctx.fillStyle = `rgba(8,5,2,${1 - a})`; ctx.fillRect(0, 0, VW, VH);
+  const g = ctx.createLinearGradient(0, 250, 0, VH); g.addColorStop(0, 'rgba(8,5,2,0)'); g.addColorStop(1, 'rgba(8,5,2,.92)');
+  ctx.fillStyle = g; ctx.fillRect(0, 250, VW, VH - 250);
+  const t2 = clamp((stateT - 1) * 1.2, 0, 1);
+  text('﴿وَاخْفِضْ لَهُمَا جَنَاحَ الذُّلِّ مِنَ الرَّحْمَةِ وَقُل رَّبِّ ارْحَمْهُمَا كَمَا رَبَّيَانِي صَغِيرًا﴾', VW / 2, 418, 27, { font: 'Amiri', weight: 700, color: '#f6dc9c', alpha: t2, lw: 5 });
+  text('البِرّ مش محطة بتوصلها مرة… البِرّ طريق بتمشيه كل يوم.', VW / 2, 466, 21, { alpha: clamp((stateT - 1.8) * 1.2, 0, 1), weight: 700 });
+  const m = Math.floor(totalTime / 60), s = Math.floor(totalTime % 60);
+  text('جمعت ' + arNum(hearts) + ' حسنة · في ' + arNum(m) + ':' + arNum(s).padStart(2, '٠'), VW / 2, 506, 17, { alpha: clamp((stateT - 2.4) * 1.2, 0, 1), weight: 600, color: '#e8d6b0' });
+  if (stateT > 3) text(touch.active ? 'المس للرجوع للبداية' : 'اضغط Enter للرجوع للبداية', VW / 2, 546, 15, { alpha: .45 + Math.sin(stateT * 3) * .3, weight: 600 });
+}
+function drawGameOver() {
+  drawLevel(); shade(.7);
+  text('وقعت… بس الطريق لسه مكمّل', VW / 2, 240, 40, { font: 'Reem Kufi', color: '#f6e3bb' });
+  text('أبوك لسه مستنيك. قوم تاني.', VW / 2, 300, 22, { weight: 700 });
+  if (stateT > .8) text(touch.active ? 'المس للمحاولة تاني' : 'اضغط Enter للمحاولة تاني', VW / 2, 360, 20, { alpha: .55 + Math.sin(stateT * 3) * .35, weight: 700, color: '#e8d6b0' });
+}
+function draw() {
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  ctx.fillStyle = '#0d0a07'; ctx.fillRect(0, 0, VW, VH);
+  if (state === 'loading') { text('جاري التحميل…', VW / 2, VH / 2, 26); return; }
+  if (state === 'title') return drawTitle();
+  if (state === 'intro') return drawIntro();
+  if (state === 'ending') return drawEnding();
+  if (state === 'gameover') return drawGameOver();
+  drawLevel(); drawHUD();
+  if (state === 'paused') { shade(.55); text('إيقاف مؤقت', VW / 2, VH / 2 - 20, 44, { font: 'Reem Kufi' }); text('اضغط P أو مسافة للمتابعة', VW / 2, VH / 2 + 34, 18, { weight: 600 }); }
+  if (state === 'reunion' && dad && dad.met) { const a = clamp((stateT - dad.metT - 2.2), 0, 1); shade(a); }
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  try {
+    if (pressed.KeyM) muted = !muted;
+    update(dt); draw();
+  } catch (err) { console.error(err); }
+  for (const k in pressed) delete pressed[k];
+  requestAnimationFrame(frame);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') state = 'paused'; });
+// keep progress across a page reload (e.g. when a new version is published)
+const hot = window.claude && window.claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => ({ levelIdx, hearts, lives, hasBundle, playing: !['loading', 'title', 'ending'].includes(state) }));
+function boot(d) {
+  if (d && d.playing && LEVELS[d.levelIdx]) { lives = d.lives || 3; hearts = d.hearts || 0; hasBundle = !!d.hasBundle; startLevel(d.levelIdx, true); state = 'intro'; }
+  else state = 'title';
+  stateT = 0;
+}
+Promise.all([loadAll(), (document.fonts ? Promise.race([Promise.all(['700 40px "Reem Kufi"', '700 20px Cairo', '700 20px Amiri'].map(f => document.fonts.load(f, 'بر'))), new Promise(r => setTimeout(r, 2500))]) : null)])
+  .then(() => { if (hot && hot.ready) hot.ready(boot); else boot(hot && hot.data); });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
